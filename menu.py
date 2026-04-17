@@ -1,322 +1,508 @@
 """
-Menú principal de la aplicación Guía de Baile con IA.
+Menú principal visual — Guía de Baile con IA.
 
 Ejecutar con:
   python menu.py
 """
-import os
+import csv
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
+import customtkinter as ctk
+from tkinter import filedialog, messagebox
 
-# ---------------------------------------------------------------------------
-# Helpers de terminal
-# ---------------------------------------------------------------------------
+# ── Tema global ────────────────────────────────────────────────────────────
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
 
-def _clear() -> None:
-    os.system("cls" if os.name == "nt" else "clear")
+_PYTHON = Path("venv/Scripts/python.exe")
+if not _PYTHON.exists():
+    _PYTHON = Path(sys.executable)
 
-
-def _header() -> None:
-    print("╔══════════════════════════════════════════════════════════════╗")
-    print("║          GUÍA DE BAILE CON IA — MediaPipe Pose               ║")
-    print("║          Rotoscopía · Comparación en tiempo real             ║")
-    print("╚══════════════════════════════════════════════════════════════╝")
-    print()
+_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
 
-def _run(args: list[str]) -> None:
-    """Llama a main.py con los argumentos dados usando el Python del venv."""
-    python = Path("venv/Scripts/python.exe")
-    if not python.exists():
-        python = Path(sys.executable)
-    subprocess.run([str(python), "main.py"] + args)
+# ── Helpers ────────────────────────────────────────────────────────────────
 
-
-def _input_video(label: str = "video") -> str | None:
-    """Pide al usuario una ruta a un archivo de video y la valida."""
-    ruta = input(f"  Ruta al {label} (o ENTER para volver): ").strip()
-    if not ruta:
-        return None
-    p = Path(ruta)
+def _videos_in(folder: str) -> list[Path]:
+    p = Path(folder)
     if not p.exists():
-        print(f"\n  Error: no se encontró el archivo '{ruta}'")
-        input("  Presiona Enter para continuar...")
+        return []
+    return sorted(v for v in p.rglob("*") if v.suffix.lower() in _VIDEO_EXTS)
+
+
+def _run_bg(args: list[str], on_done=None) -> None:
+    """Lanza main.py en un hilo separado para no bloquear la GUI."""
+    def _worker():
+        subprocess.run([str(_PYTHON), "main.py"] + args)
+        if on_done:
+            on_done()
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _dataset_size_mb(path: str) -> float | None:
+    p = Path(path)
+    if not p.exists():
         return None
-    return str(p)
+    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 1e6
 
 
-def _list_videos(folder: str) -> list[Path]:
-    exts = {".mp4", ".avi", ".mov", ".mkv"}
-    return sorted(p for p in Path(folder).rglob("*") if p.suffix.lower() in exts)
+# ══════════════════════════════════════════════════════════════════════════
+# Ventana principal
+# ══════════════════════════════════════════════════════════════════════════
 
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("Guía de Baile con IA")
+        self.geometry("900x640")
+        self.minsize(820, 580)
+        self.resizable(True, True)
 
-def _pick_video(folder: str, label: str) -> str | None:
-    """Muestra los videos disponibles en una carpeta y deja elegir."""
-    videos = _list_videos(folder)
-    if not videos:
-        print(f"\n  No hay videos en '{folder}'.")
-        print("  Coloca un video MP4 en esa carpeta o ingresa una ruta manual.")
-        return _input_video(label)
+        self._selected_video: str | None = None
+        self._build_ui()
+        self._refresh_videos()
+        self._refresh_datasets()
+        self._refresh_replays()
 
-    print(f"\n  Videos disponibles en {folder}/:")
-    for i, v in enumerate(videos, 1):
+    # ── Layout ────────────────────────────────────────────────────────────
+
+    def _build_ui(self):
+        self.grid_columnconfigure(0, weight=2)
+        self.grid_columnconfigure(1, weight=3)
+        self.grid_rowconfigure(1, weight=1)
+
+        # ── Header ──
+        hdr = ctk.CTkFrame(self, corner_radius=0, fg_color="#1a1a2e")
+        hdr.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+        ctk.CTkLabel(
+            hdr, text="🎭  GUÍA DE BAILE CON IA",
+            font=ctk.CTkFont(size=22, weight="bold"),
+            text_color="#e0e0ff",
+        ).pack(side="left", padx=20, pady=12)
+        ctk.CTkLabel(
+            hdr, text="MediaPipe Pose · Rotoscopía · Comparación en tiempo real",
+            font=ctk.CTkFont(size=12), text_color="#888899",
+        ).pack(side="left", padx=4, pady=12)
+
+        # ── Panel izquierdo ──
+        left = ctk.CTkFrame(self, corner_radius=10)
+        left.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=6)
+        left.grid_rowconfigure(1, weight=2)
+        left.grid_rowconfigure(3, weight=1)
+        left.grid_columnconfigure(0, weight=1)
+
+        self._build_video_panel(left)
+        self._build_dataset_panel(left)
+
+        # ── Panel derecho ──
+        right = ctk.CTkFrame(self, corner_radius=10)
+        right.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=6)
+        right.grid_rowconfigure(0, weight=1)
+        right.grid_columnconfigure(0, weight=1)
+
+        self._build_actions_panel(right)
+
+        # ── Status bar ──
+        self._status_var = ctk.StringVar(value="Listo.")
+        ctk.CTkLabel(
+            self, textvariable=self._status_var,
+            font=ctk.CTkFont(size=11), text_color="#888899",
+            anchor="w",
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(2, 6))
+
+    def _build_video_panel(self, parent):
+        ctk.CTkLabel(
+            parent, text="📁  Videos disponibles",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+
+        self._video_list = ctk.CTkScrollableFrame(parent, corner_radius=8, height=180)
+        self._video_list.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 4))
+        self._video_list.grid_columnconfigure(0, weight=1)
+
+        btn_row = ctk.CTkFrame(parent, fg_color="transparent")
+        btn_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 6))
+        ctk.CTkButton(
+            btn_row, text="+ Agregar video", width=130, height=28,
+            font=ctk.CTkFont(size=12),
+            command=self._browse_video,
+        ).pack(side="left")
+        ctk.CTkButton(
+            btn_row, text="↺ Actualizar", width=110, height=28,
+            font=ctk.CTkFont(size=12), fg_color="transparent",
+            border_width=1, text_color="#aaaacc",
+            command=self._refresh_videos,
+        ).pack(side="left", padx=6)
+
+    def _build_dataset_panel(self, parent):
+        ctk.CTkLabel(
+            parent, text="🗄  Datasets descargados",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).grid(row=3, column=0, sticky="w", padx=12, pady=(6, 4))
+
+        self._dataset_frame = ctk.CTkScrollableFrame(parent, corner_radius=8, height=120)
+        self._dataset_frame.grid(row=4, column=0, sticky="nsew", padx=10, pady=(0, 4))
+        self._dataset_frame.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            parent, text="⬇  Descargar datasets", height=30,
+            font=ctk.CTkFont(size=12),
+            command=self._open_downloader,
+        ).grid(row=5, column=0, sticky="ew", padx=10, pady=(0, 10))
+
+    def _build_actions_panel(self, parent):
+        parent.grid_columnconfigure(0, weight=1)
+        for i in range(20):
+            parent.grid_rowconfigure(i, weight=0)
+        parent.grid_rowconfigure(99, weight=1)  # spacer
+
+        ctk.CTkLabel(
+            parent, text="⚡  Acciones",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=(12, 8))
+
+        # ── Acción 1: Generar guía ──
+        self._build_action_card(
+            parent, row=1,
+            icon="🎬", title="Generar video guía",
+            desc="Crea un MP4 con esqueleto/silueta superpuesto",
+            btn_text="Generar", btn_color="#2563eb",
+            command=self._action_generar,
+        )
+
+        # ── Acción 2: Preview ──
+        self._build_action_card(
+            parent, row=2,
+            icon="▶", title="Ver video guía completo",
+            desc="Reproduce el video con skeleton para estudiar los pasos",
+            btn_text="Ver preview", btn_color="#0369a1",
+            command=self._action_preview,
+        )
+
+        # ── Acción 3: Practicar ──
+        self._build_action_card(
+            parent, row=3,
+            icon="🤸", title="Practicar en tiempo real",
+            desc="Cámara vs guía — muestra la diferencia por articulación",
+            btn_text="Practicar", btn_color="#059669",
+            command=self._action_practicar,
+        )
+
+        # ── Acción 4: Repeticiones ──
+        ctk.CTkLabel(
+            parent, text="📹  Repeticiones grabadas",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).grid(row=4, column=0, sticky="w", padx=16, pady=(14, 4))
+
+        self._replay_frame = ctk.CTkScrollableFrame(parent, corner_radius=8, height=140)
+        self._replay_frame.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self._replay_frame.grid_columnconfigure(0, weight=1)
+
+        # ── Opciones de práctica ──
+        opts = ctk.CTkFrame(parent, fg_color="#1e1e2e", corner_radius=8)
+        opts.grid(row=6, column=0, sticky="ew", padx=12, pady=(0, 10))
+        opts.grid_columnconfigure((0, 1), weight=1)
+
+        ctk.CTkLabel(opts, text="Opciones de práctica",
+                     font=ctk.CTkFont(size=11, weight="bold"),
+                     text_color="#8888aa").grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(6, 2))
+
+        self._opt_preview = ctk.CTkCheckBox(opts, text="Ver video antes de practicar",
+                                            font=ctk.CTkFont(size=11))
+        self._opt_preview.select()
+        self._opt_preview.grid(row=1, column=0, sticky="w", padx=10, pady=2)
+
+        self._opt_record = ctk.CTkCheckBox(opts, text="Grabar la sesión",
+                                           font=ctk.CTkFont(size=11))
+        self._opt_record.select()
+        self._opt_record.grid(row=1, column=1, sticky="w", padx=10, pady=2)
+
+        self._opt_loop = ctk.CTkCheckBox(opts, text="Repetir guía en bucle",
+                                         font=ctk.CTkFont(size=11))
+        self._opt_loop.select()
+        self._opt_loop.grid(row=2, column=0, sticky="w", padx=10, pady=(2, 6))
+
+        # estilo y fondo en la misma fila
+        style_row = ctk.CTkFrame(opts, fg_color="transparent")
+        style_row.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 6))
+        ctk.CTkLabel(style_row, text="Estilo:", font=ctk.CTkFont(size=11)).pack(side="left")
+        self._opt_style = ctk.CTkOptionMenu(
+            style_row, values=["full", "skeleton_only", "silhouette_only"],
+            width=140, font=ctk.CTkFont(size=11))
+        self._opt_style.pack(side="left", padx=6)
+        ctk.CTkLabel(style_row, text="Fondo:", font=ctk.CTkFont(size=11)).pack(side="left", padx=(8, 0))
+        self._opt_bg = ctk.CTkOptionMenu(
+            style_row, values=["black", "original", "blur"],
+            width=100, font=ctk.CTkFont(size=11))
+        self._opt_bg.pack(side="left", padx=6)
+
+    def _build_action_card(self, parent, row, icon, title, desc, btn_text, btn_color, command):
+        card = ctk.CTkFrame(parent, corner_radius=8, fg_color="#1e1e2e")
+        card.grid(row=row, column=0, sticky="ew", padx=12, pady=3)
+        card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(card, text=icon, font=ctk.CTkFont(size=22)).grid(
+            row=0, column=0, rowspan=2, padx=(12, 8), pady=8)
+        ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=13, weight="bold"),
+                     anchor="w").grid(row=0, column=1, sticky="w", pady=(8, 0))
+        ctk.CTkLabel(card, text=desc, font=ctk.CTkFont(size=11),
+                     text_color="#888899", anchor="w", wraplength=320).grid(
+            row=1, column=1, sticky="w", pady=(0, 8))
+        ctk.CTkButton(
+            card, text=btn_text, width=110, height=30,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=btn_color, hover_color=btn_color + "cc",
+            command=command,
+        ).grid(row=0, column=2, rowspan=2, padx=12)
+
+    # ── Datos ──────────────────────────────────────────────────────────────
+
+    def _refresh_videos(self):
+        for w in self._video_list.winfo_children():
+            w.destroy()
+        videos = _videos_in("assets")
+        if not videos:
+            ctk.CTkLabel(self._video_list,
+                         text="Sin videos en assets/\nAgrega un MP4 para empezar.",
+                         text_color="#666677", font=ctk.CTkFont(size=11),
+                         justify="center").pack(pady=20)
+            return
+        for v in videos:
+            self._add_video_row(v)
+
+    def _add_video_row(self, v: Path):
+        row = ctk.CTkFrame(self._video_list, corner_radius=6, fg_color="#16213e")
+        row.pack(fill="x", pady=2, padx=2)
+        row.grid_columnconfigure(1, weight=1)
+
+        # Indicador de selección
+        sel_dot = ctk.CTkLabel(row, text="●", font=ctk.CTkFont(size=10),
+                               text_color="#2563eb", width=16)
+        sel_dot.grid(row=0, column=0, padx=(6, 0))
+        sel_dot.configure(text_color="#333355")  # apagado por defecto
+
         size_mb = v.stat().st_size / 1_048_576
-        print(f"    [{i}] {v.name}  ({size_mb:.1f} MB)")
-    print(f"    [0] Ingresar ruta manualmente")
+        ctk.CTkLabel(row, text=v.name, font=ctk.CTkFont(size=12),
+                     anchor="w").grid(row=0, column=1, sticky="w", padx=6, pady=4)
+        ctk.CTkLabel(row, text=f"{size_mb:.1f} MB",
+                     font=ctk.CTkFont(size=10), text_color="#555566",
+                     anchor="e").grid(row=0, column=2, padx=8)
 
-    choice = input("\n  Selecciona número: ").strip()
-    if choice == "0":
-        return _input_video(label)
-    try:
-        idx = int(choice) - 1
-        if 0 <= idx < len(videos):
-            return str(videos[idx])
-    except ValueError:
-        pass
-    print("  Opción no válida.")
-    input("  Presiona Enter para continuar...")
-    return None
+        def _select(path=str(v), dot=sel_dot, r=row):
+            self._selected_video = path
+            # Resetear todos los dots
+            for child in self._video_list.winfo_children():
+                for w in child.winfo_children():
+                    if isinstance(w, ctk.CTkLabel) and w.cget("text") == "●":
+                        w.configure(text_color="#333355")
+                        child.configure(fg_color="#16213e")
+            dot.configure(text_color="#2563eb")
+            r.configure(fg_color="#1a2a4e")
+            self._set_status(f"Video seleccionado: {Path(path).name}")
 
+        row.bind("<Button-1>", lambda e, s=_select: s())
+        for child in row.winfo_children():
+            child.bind("<Button-1>", lambda e, s=_select: s())
 
-# ---------------------------------------------------------------------------
-# Submenús
-# ---------------------------------------------------------------------------
+    def _refresh_datasets(self):
+        for w in self._dataset_frame.winfo_children():
+            w.destroy()
+        datasets = [
+            ("AIST++", "datasets/aist_plusplus", "CC BY 4.0"),
+            ("Let's Dance", "datasets/lets_dance", "Academic"),
+            ("Everybody Dance Now", "datasets/everybody_dance_now", "Consent"),
+        ]
+        for name, path, lic in datasets:
+            mb = _dataset_size_mb(path)
+            row = ctk.CTkFrame(self._dataset_frame, corner_radius=4, fg_color="#0d1b2a")
+            row.pack(fill="x", pady=1, padx=2)
+            if mb is not None:
+                icon, color = "✓", "#22c55e"
+                info = f"{mb:.0f} MB"
+            else:
+                icon, color = "✗", "#ef4444"
+                info = "No descargado"
+            ctk.CTkLabel(row, text=icon, text_color=color,
+                         font=ctk.CTkFont(size=12, weight="bold"), width=20).pack(side="left", padx=6)
+            ctk.CTkLabel(row, text=name, font=ctk.CTkFont(size=11),
+                         anchor="w").pack(side="left")
+            ctk.CTkLabel(row, text=f"  {lic}", font=ctk.CTkFont(size=10),
+                         text_color="#555566").pack(side="left")
+            ctk.CTkLabel(row, text=info, font=ctk.CTkFont(size=10),
+                         text_color="#888899", anchor="e").pack(side="right", padx=8)
 
-def menu_generar() -> None:
-    _clear()
-    _header()
-    print("  ┌─────────────────────────────────────────┐")
-    print("  │  GENERAR VIDEO GUÍA con esqueleto        │")
-    print("  └─────────────────────────────────────────┘\n")
+    def _refresh_replays(self):
+        for w in self._replay_frame.winfo_children():
+            w.destroy()
+        replays = [v for v in _videos_in("output") if v.stem.startswith("replay_")]
+        if not replays:
+            ctk.CTkLabel(self._replay_frame,
+                         text="Sin repeticiones grabadas todavía.",
+                         text_color="#666677", font=ctk.CTkFont(size=11)).pack(pady=16)
+            return
+        for v in sorted(replays, reverse=True):  # más recientes primero
+            self._add_replay_row(v)
 
-    video = _pick_video("assets", "video de baile de entrada")
-    if not video:
-        return
+    def _add_replay_row(self, v: Path):
+        row = ctk.CTkFrame(self._replay_frame, corner_radius=6, fg_color="#0d1b2a")
+        row.pack(fill="x", pady=2, padx=2)
+        row.grid_columnconfigure(1, weight=1)
 
-    salida = input("  Nombre del archivo de salida [output/guia.mp4]: ").strip()
-    if not salida:
-        salida = "output/guia.mp4"
+        # Leer score del CSV
+        csv_path = v.with_suffix(".csv")
+        avg_text = ""
+        avg_color = "#888899"
+        if csv_path.exists():
+            try:
+                with open(csv_path) as f:
+                    rows = list(csv.DictReader(f))
+                vals = [float(r["score"]) for r in rows if r.get("valid") == "True"]
+                if vals:
+                    avg = sum(vals) / len(vals)
+                    avg_text = f"{avg * 100:.0f}%"
+                    avg_color = "#22c55e" if avg >= 0.7 else ("#eab308" if avg >= 0.4 else "#ef4444")
+            except Exception:
+                pass
 
-    print("\n  Estilo visual:")
-    print("    [1] Completo (silueta + esqueleto)  ← recomendado")
-    print("    [2] Solo esqueleto")
-    print("    [3] Solo silueta")
-    estilo_map = {"1": "full", "2": "skeleton_only", "3": "silhouette_only"}
-    e = input("  Selecciona [1]: ").strip() or "1"
-    estilo = estilo_map.get(e, "full")
+        ctk.CTkLabel(row, text="📹", font=ctk.CTkFont(size=13)).grid(
+            row=0, column=0, padx=(8, 4), pady=4)
+        # Nombre: replay_YYYYMMDD_HHMMSS → "DD/MM/YYYY HH:MM"
+        name = v.stem
+        try:
+            parts = name.split("_")
+            d, t = parts[1], parts[2]
+            display = f"{d[6:8]}/{d[4:6]}/{d[:4]}  {t[:2]}:{t[2:4]}"
+        except Exception:
+            display = name
+        ctk.CTkLabel(row, text=display, font=ctk.CTkFont(size=11),
+                     anchor="w").grid(row=0, column=1, sticky="w", padx=4)
 
-    print("\n  Fondo:")
-    print("    [1] Original")
-    print("    [2] Negro  ← mejor para guía clara")
-    print("    [3] Difuminado")
-    fondo_map = {"1": "original", "2": "black", "3": "blur"}
-    f = input("  Selecciona [2]: ").strip() or "2"
-    fondo = fondo_map.get(f, "black")
+        if avg_text:
+            ctk.CTkLabel(row, text=avg_text, font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=avg_color, width=44).grid(row=0, column=2, padx=4)
 
-    print()
-    _run(["generate", "-i", video, "-o", salida,
-          "--style", estilo, "--background", fondo])
-    input("\n  Presiona Enter para continuar...")
+        ctk.CTkButton(
+            row, text="▶", width=32, height=26,
+            font=ctk.CTkFont(size=11),
+            fg_color="#1d4ed8", hover_color="#2563eb",
+            command=lambda p=str(v): self._play_replay(p),
+        ).grid(row=0, column=3, padx=(4, 8))
 
+    # ── Acciones ──────────────────────────────────────────────────────────
 
-def menu_preview() -> None:
-    _clear()
-    _header()
-    print("  ┌─────────────────────────────────────────┐")
-    print("  │  VER VIDEO GUÍA completo con esqueleto   │")
-    print("  └─────────────────────────────────────────┘\n")
+    def _require_video(self) -> str | None:
+        if self._selected_video and Path(self._selected_video).exists():
+            return self._selected_video
+        # intentar seleccionar automáticamente el primero
+        videos = _videos_in("assets")
+        if videos:
+            self._selected_video = str(videos[0])
+            return self._selected_video
+        messagebox.showwarning(
+            "Sin video",
+            "Selecciona un video de la lista o agrégalo en assets/",
+        )
+        return None
 
-    video = _pick_video("assets", "video guía")
-    if not video:
-        return
+    def _action_generar(self):
+        video = self._require_video()
+        if not video:
+            return
+        out = Path("output") / (Path(video).stem + "_guia.mp4")
+        style = self._opt_style.get()
+        bg = self._opt_bg.get()
+        self._set_status(f"Generando guía de {Path(video).name}... (puede tardar)")
+        self._run_disabled(lambda: _run_bg(
+            ["generate", "-i", video, "-o", str(out),
+             "--style", style, "--background", bg],
+            on_done=lambda: self.after(100, lambda: (
+                self._set_status(f"Guía guardada en {out}"),
+                self._refresh_replays(),
+            )),
+        ))
 
-    print("\n  Abriendo preview... (ESC o Q para cerrar)")
-    _run(["preview", "-i", video])
-    input("\n  Presiona Enter para continuar...")
+    def _action_preview(self):
+        video = self._require_video()
+        if not video:
+            return
+        self._set_status(f"Abriendo preview de {Path(video).name}...")
+        _run_bg(["preview", "-i", video])
 
+    def _action_practicar(self):
+        video = self._require_video()
+        if not video:
+            return
+        args = ["live", "-i", video]
+        if self._opt_preview.get():
+            args.append("--with-preview")
+        if self._opt_record.get():
+            args.append("--record")
+        if not self._opt_loop.get():
+            args.append("--no-loop")
+        self._set_status("Iniciando práctica en tiempo real...")
+        _run_bg(args, on_done=lambda: self.after(100, lambda: (
+            self._set_status("Sesión finalizada."),
+            self._refresh_replays(),
+        )))
 
-def menu_practicar() -> None:
-    _clear()
-    _header()
-    print("  ┌─────────────────────────────────────────┐")
-    print("  │  PRACTICAR — Cámara vs Video Guía        │")
-    print("  └─────────────────────────────────────────┘\n")
-
-    video = _pick_video("assets", "video guía de referencia")
-    if not video:
-        return
-
-    args = ["live", "-i", video]
-
-    ver_primero = input("\n  ¿Ver el video completo antes de practicar? (S/n): ").strip().lower()
-    if ver_primero not in ("n", "no"):
-        args.append("--with-preview")
-
-    grabar = input("  ¿Grabar la sesión en video? (S/n): ").strip().lower()
-    if grabar not in ("n", "no"):
-        args.append("--record")  # nombre automático con timestamp
-
-    camara = input("  Índice de cámara [0]: ").strip()
-    if camara and camara != "0":
-        args += ["--camera", camara]
-
-    print("\n  Iniciando práctica...")
-    print("  Controles: ESPACIO = pausar | R = reiniciar | ESC = salir\n")
-    _run(args)
-    input("\n  Presiona Enter para continuar...")
-
-
-def menu_repeticiones() -> None:
-    _clear()
-    _header()
-    print("  ┌─────────────────────────────────────────┐")
-    print("  │  VER REPETICIONES grabadas               │")
-    print("  └─────────────────────────────────────────┘\n")
-
-    replays = _list_videos("output")
-    replays = [v for v in replays if v.stem.startswith("replay_")]
-
-    if not replays:
-        print("  No hay repeticiones grabadas todavía.")
-        print("  Usa 'Practicar' con la opción de grabación activada.")
-        input("\n  Presiona Enter para volver...")
-        return
-
-    print("  Repeticiones disponibles:")
-    for i, v in enumerate(replays, 1):
-        size_mb = v.stat().st_size / 1_048_576
-        # intentar mostrar CSV de similitud si existe
-        csv = v.with_suffix(".csv")
-        avg = ""
-        if csv.exists():
-            import csv as csv_mod
-            with open(csv) as f:
-                rows = list(csv_mod.DictReader(f))
-            validos = [float(r["score"]) for r in rows if r["valid"] == "True"]
-            if validos:
-                avg = f" — similitud promedio: {sum(validos)/len(validos)*100:.1f}%"
-        print(f"    [{i}] {v.name}  ({size_mb:.1f} MB){avg}")
-
-    choice = input("\n  Número para reproducir (o Enter para volver): ").strip()
-    try:
-        idx = int(choice) - 1
-        if 0 <= idx < len(replays):
-            video = str(replays[idx])
-            print(f"\n  Reproduciendo: {replays[idx].name}")
-            python = Path("venv/Scripts/python.exe")
-            if not python.exists():
-                python = Path(sys.executable)
-            subprocess.run([str(python), "-c",
-                f"import cv2; cap=cv2.VideoCapture(r'{video}'); "
-                "cv2.namedWindow('Repeticion',cv2.WINDOW_NORMAL);\n"
-                "fps=cap.get(cv2.CAP_PROP_FPS) or 30;\n"
-                "[cv2.imshow('Repeticion',f) or (cv2.waitKey(int(1000/fps)) & 0xFF) for r,f in iter(lambda:(cap.read()),None) if r];\n"
+    def _play_replay(self, path: str):
+        self._set_status(f"Reproduciendo {Path(path).name}...")
+        _run_bg([], on_done=None)  # placeholder
+        threading.Thread(
+            target=lambda: subprocess.run([
+                str(_PYTHON), "-c",
+                f"import cv2; cap=cv2.VideoCapture(r'{path}'); "
+                "cv2.namedWindow('Repeticion - ESC para cerrar', cv2.WINDOW_NORMAL);\n"
+                "fps=cap.get(cv2.CAP_PROP_FPS) or 30\n"
+                "while True:\n"
+                "    r,f=cap.read()\n"
+                "    if not r: break\n"
+                "    cv2.imshow('Repeticion - ESC para cerrar', f)\n"
+                "    if cv2.waitKey(int(1000/fps))&0xFF==27: break\n"
                 "cap.release(); cv2.destroyAllWindows()"
-            ])
-    except (ValueError, IndexError):
-        pass
-    input("\n  Presiona Enter para continuar...")
+            ]),
+            daemon=True,
+        ).start()
+
+    def _browse_video(self):
+        path = filedialog.askopenfilename(
+            title="Seleccionar video de baile",
+            filetypes=[("Videos", "*.mp4 *.avi *.mov *.mkv"), ("Todos", "*.*")],
+        )
+        if not path:
+            return
+        import shutil
+        dest = Path("assets") / Path(path).name
+        dest.parent.mkdir(exist_ok=True)
+        if not dest.exists():
+            shutil.copy2(path, dest)
+        self._refresh_videos()
+        self._selected_video = str(dest)
+        self._set_status(f"Video agregado: {dest.name}")
+
+    def _open_downloader(self):
+        self._set_status("Abriendo descargador de datasets...")
+        threading.Thread(
+            target=lambda: subprocess.run([str(_PYTHON), "download_datasets.py"]),
+            daemon=True,
+        ).start()
+
+    def _set_status(self, msg: str):
+        self._status_var.set(f"  {msg}")
+
+    def _run_disabled(self, fn):
+        fn()
 
 
-def menu_datasets() -> None:
-    _clear()
-    _header()
-    print("  ┌─────────────────────────────────────────┐")
-    print("  │  DESCARGAR DATASETS de baile             │")
-    print("  └─────────────────────────────────────────┘\n")
+# ══════════════════════════════════════════════════════════════════════════
 
-    # Mostrar estado de cada dataset
-    datasets_info = [
-        ("AIST++  (CC BY 4.0 — Google)", "datasets/aist_plusplus"),
-        ("Let's Dance (Academic — Georgia Tech)", "datasets/lets_dance"),
-        ("Everybody Dance Now (Consent)", "datasets/everybody_dance_now"),
-    ]
-    print("  Estado actual:")
-    for nombre, ruta in datasets_info:
-        p = Path(ruta)
-        if p.exists():
-            size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
-            print(f"    ✓ {nombre:<42} {size/1e6:>7.0f} MB")
-        else:
-            print(f"    ✗ {nombre:<42}   No descargado")
-
-    print()
-    print("  [1] Abrir menú de descarga interactivo")
-    print("  [2] Descargar AIST++ (solo anotaciones — 834 MB)")
-    print("  [3] Descargar Let's Dance (skeleton JSON — 754 MB)")
-    print("  [4] Descargar Everybody Dance Now (5 videos solo)")
-    print("  [0] Volver")
-
-    choice = input("\n  Selecciona: ").strip()
-    python = Path("venv/Scripts/python.exe")
-    if not python.exists():
-        python = Path(sys.executable)
-
-    cmd_map = {
-        "1": [str(python), "download_datasets.py"],
-        "2": [str(python), "download_datasets.py", "--dataset", "aist-annotations"],
-        "3": [str(python), "download_datasets.py", "--dataset", "lets"],
-        "4": [str(python), "download_datasets.py", "--dataset", "edn"],
-    }
-    if choice in cmd_map:
-        subprocess.run(cmd_map[choice])
-        input("\n  Presiona Enter para continuar...")
-
-
-# ---------------------------------------------------------------------------
-# Menú principal
-# ---------------------------------------------------------------------------
-
-def main() -> None:
-    while True:
-        _clear()
-        _header()
-
-        # Resumen rápido de lo disponible
-        n_assets = len(_list_videos("assets"))
-        n_replays = len([v for v in _list_videos("output") if v.stem.startswith("replay_")])
-        datasets_ok = sum(1 for _, r in [
-            ("", "datasets/aist_plusplus"),
-            ("", "datasets/lets_dance"),
-            ("", "datasets/everybody_dance_now"),
-        ] if Path(r).exists())
-
-        print(f"  Videos en assets/: {n_assets}   "
-              f"Repeticiones: {n_replays}   "
-              f"Datasets: {datasets_ok}/3\n")
-
-        print("  ┌─────────────────────────────────────────────────┐")
-        print("  │  ¿Qué quieres hacer?                            │")
-        print("  ├─────────────────────────────────────────────────┤")
-        print("  │  [1] Generar video guía desde un video          │")
-        print("  │  [2] Ver video guía completo (preview)          │")
-        print("  │  [3] Practicar en tiempo real (cámara vs guía)  │")
-        print("  │  [4] Ver repeticiones grabadas                  │")
-        print("  │  [5] Descargar datasets de baile                │")
-        print("  │  [0] Salir                                      │")
-        print("  └─────────────────────────────────────────────────┘")
-
-        choice = input("\n  Selecciona una opción: ").strip()
-
-        if choice == "1":
-            menu_generar()
-        elif choice == "2":
-            menu_preview()
-        elif choice == "3":
-            menu_practicar()
-        elif choice == "4":
-            menu_repeticiones()
-        elif choice == "5":
-            menu_datasets()
-        elif choice == "0":
-            print("\n  ¡Hasta luego!\n")
-            break
-        else:
-            print("  Opción no válida.")
-            import time
-            time.sleep(0.8)
+def main():
+    app = App()
+    app.mainloop()
 
 
 if __name__ == "__main__":
