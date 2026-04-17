@@ -240,6 +240,13 @@ class App(ctk.CTk):
             width=100, font=ctk.CTkFont(size=11))
         self._opt_bg.pack(side="left", padx=6)
 
+    # Hover colors más oscuros para cada color de botón
+    _HOVER = {
+        "#2563eb": "#1d4ed8",
+        "#0369a1": "#075985",
+        "#059669": "#047857",
+    }
+
     def _build_action_card(self, parent, row, icon, title, desc, btn_text, btn_color, command):
         card = ctk.CTkFrame(parent, corner_radius=8, fg_color="#1e1e2e")
         card.grid(row=row, column=0, sticky="ew", padx=12, pady=3)
@@ -255,7 +262,8 @@ class App(ctk.CTk):
         ctk.CTkButton(
             card, text=btn_text, width=110, height=30,
             font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=btn_color, hover_color=btn_color + "cc",
+            fg_color=btn_color,
+            hover_color=self._HOVER.get(btn_color, "#1d4ed8"),
             command=command,
         ).grid(row=0, column=2, rowspan=2, padx=12)
 
