@@ -33,13 +33,44 @@ def _videos_in(folder: str) -> list[Path]:
     return sorted(v for v in p.rglob("*") if v.suffix.lower() in _VIDEO_EXTS)
 
 
-def _run_bg(args: list[str], on_done=None) -> None:
-    """Lanza main.py en un hilo separado para no bloquear la GUI."""
-    def _worker():
-        subprocess.run([str(_PYTHON), "main.py"] + args)
+_active_proc: subprocess.Popen | None = None
+
+
+def _run_bg(args: list[str], on_done=None) -> subprocess.Popen | None:
+    """Lanza main.py en un hilo separado. Guarda el proceso en _active_proc."""
+    global _active_proc
+    if _active_proc is not None and _active_proc.poll() is None:
+        return None  # ya hay uno corriendo
+    proc = subprocess.Popen([str(_PYTHON), "main.py"] + args)
+    _active_proc = proc
+
+    def _watch():
+        proc.wait()
+        global _active_proc
+        if _active_proc is proc:
+            _active_proc = None
         if on_done:
             on_done()
-    threading.Thread(target=_worker, daemon=True).start()
+    threading.Thread(target=_watch, daemon=True).start()
+    return proc
+
+
+def _kill_active() -> bool:
+    """Termina el proceso activo si existe. Retorna True si había uno."""
+    global _active_proc
+    if _active_proc is not None and _active_proc.poll() is None:
+        _active_proc.terminate()
+        try:
+            _active_proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            _active_proc.kill()
+        _active_proc = None
+        return True
+    return False
+
+
+def _is_busy() -> bool:
+    return _active_proc is not None and _active_proc.poll() is None
 
 
 def _dataset_size_mb(path: str) -> float | None:
@@ -105,13 +136,29 @@ class App(ctk.CTk):
 
         self._build_actions_panel(right)
 
-        # ── Status bar ──
+        # ── Barra de progreso + Cancelar ──
+        prog_bar = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
+        prog_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(2, 0))
+        prog_bar.grid_columnconfigure(1, weight=1)
+
         self._status_var = ctk.StringVar(value="Listo.")
         ctk.CTkLabel(
-            self, textvariable=self._status_var,
+            prog_bar, textvariable=self._status_var,
             font=ctk.CTkFont(size=11), text_color="#888899",
             anchor="w",
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=14, pady=(2, 6))
+        ).grid(row=0, column=0, sticky="w")
+
+        self._progress = ctk.CTkProgressBar(prog_bar, mode="indeterminate", height=8)
+        self._progress.grid(row=0, column=1, sticky="ew", padx=(8, 6))
+        self._progress.set(0)
+
+        self._cancel_btn = ctk.CTkButton(
+            prog_bar, text="✕ Cancelar", width=90, height=24,
+            font=ctk.CTkFont(size=11), fg_color="#7f1d1d",
+            hover_color="#991b1b", command=self._cancel,
+            state="disabled",
+        )
+        self._cancel_btn.grid(row=0, column=2, pady=(0, 4))
 
     def _build_video_panel(self, parent):
         ctk.CTkLabel(
@@ -416,31 +463,61 @@ class App(ctk.CTk):
         )
         return None
 
+    # ── Estado ocupado / libre ────────────────────────────────────────────
+
+    def _set_busy(self, msg: str) -> None:
+        self._set_status(msg)
+        self._progress.start()
+        self._cancel_btn.configure(state="normal")
+
+    def _set_idle(self, msg: str = "Listo.") -> None:
+        self._set_status(msg)
+        self._progress.stop()
+        self._progress.set(0)
+        self._cancel_btn.configure(state="disabled")
+
+    def _cancel(self) -> None:
+        if _kill_active():
+            self.after(100, lambda: self._set_idle("Proceso cancelado."))
+
+    # ── Acciones ──────────────────────────────────────────────────────────
+
     def _action_generar(self):
+        if _is_busy():
+            messagebox.showinfo("En progreso", "Espera a que termine el proceso actual\no presiona Cancelar.")
+            return
         video = self._require_video()
         if not video:
             return
         out = Path("output") / (Path(video).stem + "_guia.mp4")
         style = self._opt_style.get()
         bg = self._opt_bg.get()
-        self._set_status(f"Generando guía de {Path(video).name}... (puede tardar)")
-        self._run_disabled(lambda: _run_bg(
-            ["generate", "-i", video, "-o", str(out),
-             "--style", style, "--background", bg],
+        self._set_busy(f"Generando guía de '{Path(video).name}'…  (puede tardar varios minutos)")
+        _run_bg(
+            ["generate", "-i", video, "-o", str(out), "--style", style, "--background", bg],
             on_done=lambda: self.after(100, lambda: (
-                self._set_status(f"Guía guardada en {out}"),
+                self._set_idle(f"Guía guardada en {out}"),
                 self._refresh_replays(),
             )),
-        ))
+        )
 
     def _action_preview(self):
+        if _is_busy():
+            messagebox.showinfo("En progreso", "Espera a que termine el proceso actual\no presiona Cancelar.")
+            return
         video = self._require_video()
         if not video:
             return
-        self._set_status(f"Abriendo preview de {Path(video).name}...")
-        _run_bg(["preview", "-i", video])
+        self._set_busy(f"Reproduciendo '{Path(video).name}'…  (cierra la ventana del video para terminar)")
+        _run_bg(
+            ["preview", "-i", video],
+            on_done=lambda: self.after(100, lambda: self._set_idle()),
+        )
 
     def _action_practicar(self):
+        if _is_busy():
+            messagebox.showinfo("En progreso", "Espera a que termine el proceso actual\no presiona Cancelar.")
+            return
         video = self._require_video()
         if not video:
             return
@@ -451,15 +528,14 @@ class App(ctk.CTk):
             args.append("--record")
         if not self._opt_loop.get():
             args.append("--no-loop")
-        self._set_status("Iniciando práctica en tiempo real...")
+        self._set_busy("Práctica en tiempo real activa…  (ESC en la ventana del video para terminar)")
         _run_bg(args, on_done=lambda: self.after(100, lambda: (
-            self._set_status("Sesión finalizada."),
+            self._set_idle("Sesión finalizada."),
             self._refresh_replays(),
         )))
 
     def _play_replay(self, path: str):
-        self._set_status(f"Reproduciendo {Path(path).name}...")
-        _run_bg([], on_done=None)  # placeholder
+        self._set_status(f"Reproduciendo {Path(path).name}…")
         threading.Thread(
             target=lambda: subprocess.run([
                 str(_PYTHON), "-c",
@@ -493,17 +569,14 @@ class App(ctk.CTk):
         self._set_status(f"Video agregado: {dest.name}")
 
     def _open_downloader(self):
-        self._set_status("Abriendo descargador de datasets...")
+        self._set_status("Abriendo descargador de datasets…")
         threading.Thread(
             target=lambda: subprocess.run([str(_PYTHON), "download_datasets.py"]),
             daemon=True,
         ).start()
 
-    def _set_status(self, msg: str):
+    def _set_status(self, msg: str) -> None:
         self._status_var.set(f"  {msg}")
-
-    def _run_disabled(self, fn):
-        fn()
 
 
 # ══════════════════════════════════════════════════════════════════════════
