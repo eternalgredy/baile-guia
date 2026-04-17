@@ -1,5 +1,6 @@
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from src.guide_generator import generate_guide
@@ -54,6 +55,14 @@ Modos de uso:
         "--with-preview", action="store_true",
         help="Reproducir el video guía completo antes de empezar la práctica"
     )
+    liv.add_argument(
+        "--record", metavar="RUTA",
+        nargs="?",          # opcional: --record sin valor usa nombre automático
+        const="__auto__",   # centinela para nombre automático
+        default=None,
+        help="Graba la sesión en video MP4 + CSV de similitud. "
+             "Si no se da ruta, se guarda en output/replay_YYYYMMDD_HHMMSS.mp4"
+    )
 
     return parser.parse_args()
 
@@ -102,6 +111,13 @@ def main() -> None:
             print("      Presiona ESC cuando estés listo para practicar.\n")
             preview_guide(str(input_path), model_complexity=args.complexity)
 
+        record_path = None
+        if args.record == "__auto__":
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            record_path = str(Path("output") / f"replay_{stamp}.mp4")
+        elif args.record:
+            record_path = args.record
+
         print(f"[{'2/2' if args.with_preview else '1/1'}] Iniciando comparación en tiempo real...")
         print("Controles: ESPACIO = pausar guía | R = reiniciar | ESC / Q = salir\n")
         run_live_comparison(
@@ -109,6 +125,7 @@ def main() -> None:
             camera_index=args.camera,
             model_complexity=args.complexity,
             loop_guide=not args.no_loop,
+            record_path=record_path,
         )
 
 

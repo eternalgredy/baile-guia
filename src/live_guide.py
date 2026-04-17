@@ -2,7 +2,10 @@
 Módulo de comparación en tiempo real:
   1. preview_guide()   → reproduce el video guía completo con skeleton antes de empezar
   2. run_live_comparison() → split-screen cámara vs guía con score de similitud
+     Opcionalmente graba la sesión en video + CSV de similitud por frame.
 """
+import csv
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -115,12 +118,16 @@ def run_live_comparison(
     camera_index: int = 0,
     model_complexity: int = 1,
     loop_guide: bool = True,
+    record_path: str | None = None,
 ) -> None:
     """
     Split-screen en tiempo real:
       Izquierda  = video guía con esqueleto
       Derecha    = cámara con esqueleto coloreado por similitud
       Centro     = score de similitud y barra de feedback
+
+    Si record_path está definido, graba el split-screen completo en MP4
+    y guarda un CSV con el score de similitud por frame.
 
     Controles:
       ESC / Q  → salir
@@ -156,9 +163,28 @@ def run_live_comparison(
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(window, min(window_w, 1600), min(window_h, 600))
 
+    # ---- Configurar grabación ----
+    writer = None
+    csv_path = None
+    score_log: list[dict] = []
+
+    if record_path is not None:
+        rec_path = Path(record_path)
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(str(rec_path), fourcc, g_fps, (window_w, window_h))
+        if not writer.isOpened():
+            print(f"Advertencia: no se pudo crear el archivo de grabación: {rec_path}")
+            writer = None
+        else:
+            csv_path = rec_path.with_suffix(".csv")
+            print(f"Grabando sesión en: {rec_path}")
+            print(f"CSV de similitud en: {csv_path}\n")
+
     mp_pose = mp.solutions.pose
     paused = False
     g_frame_idx = 0
+    session_frame = 0  # contador global de frames grabados
     last_guide_frame = np.zeros((panel_h, panel_w, 3), dtype=np.uint8)
     last_guide_landmarks = None
 
@@ -236,6 +262,15 @@ def run_live_comparison(
                 # Comparar poses
                 comparison = compare_poses(last_guide_landmarks, cam_landmarks)
 
+                # Registrar score para CSV
+                score_log.append({
+                    "session_frame": session_frame,
+                    "guide_frame": g_frame_idx,
+                    "time_s": round(session_frame / g_fps, 3),
+                    "score": round(comparison["score"], 4),
+                    "valid": comparison["valid"],
+                })
+
                 # Dibujar esqueleto de la cámara con colores de feedback
                 cam_panel = _draw_feedback_skeleton(
                     bgr_cam, cam_landmarks, panel_w, panel_h, comparison
@@ -260,7 +295,14 @@ def run_live_comparison(
             hud = _build_hud(window_w, 80, g_frame_idx, g_total, g_fps, paused)
 
             frame_out = np.vstack([top_row, hud])
+
+            # Indicador REC en la esquina inferior derecha
+            if writer is not None:
+                _draw_rec_indicator(frame_out, session_frame)
+                writer.write(frame_out)
+
             cv2.imshow(window, frame_out)
+            session_frame += 1
 
             k = cv2.waitKey(delay_ms) & 0xFF
             if k == 27 or k == ord('q'):
@@ -273,7 +315,20 @@ def run_live_comparison(
 
     cap_guide.release()
     cap_cam.release()
+    if writer is not None:
+        writer.release()
     cv2.destroyAllWindows()
+
+    # Guardar CSV
+    if csv_path is not None and score_log:
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            writer_csv = csv.DictWriter(f, fieldnames=["session_frame", "guide_frame", "time_s", "score", "valid"])
+            writer_csv.writeheader()
+            writer_csv.writerows(score_log)
+        avg = sum(r["score"] for r in score_log if r["valid"]) / max(1, sum(1 for r in score_log if r["valid"]))
+        print(f"\nSesión guardada. Similitud promedio: {avg * 100:.1f}%")
+        print(f"Video: {record_path}")
+        print(f"CSV  : {csv_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +422,17 @@ def _build_hud(width: int, height: int, frame_idx: int, total: int, fps: float, 
         cv2.rectangle(hud, (20, 48), (20 + prog, 54), _CYAN, -1)
 
     return hud
+
+
+def _draw_rec_indicator(frame: np.ndarray, frame_idx: int) -> None:
+    """Dibuja un punto rojo parpadeante con 'REC' en la esquina inferior derecha."""
+    h, w = frame.shape[:2]
+    # Parpadea cada 15 frames (~0.5 s a 30fps)
+    if (frame_idx // 15) % 2 == 0:
+        cx, cy = w - 24, h - 20
+        cv2.circle(frame, (cx, cy), 7, (0, 0, 220), -1, cv2.LINE_AA)
+        cv2.putText(frame, "REC", (w - 60, h - 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 220), 2, cv2.LINE_AA)
 
 
 def _placeholder(w: int, h: int, msg: str) -> np.ndarray:
