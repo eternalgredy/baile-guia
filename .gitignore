@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+venv/
+env/
+.venv/
+.env/
+
+# Output (videos generados)
+output/*
+!output/.gitkeep
+
+# Assets (videos de entrada, pueden ser grandes)
+assets/*
+!assets/.gitkeep
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Videos sueltos
+*.mp4
+*.avi
+*.mov
+*.mkv
