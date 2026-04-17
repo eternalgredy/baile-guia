@@ -3,76 +3,113 @@ import sys
 from pathlib import Path
 
 from src.guide_generator import generate_guide
+from src.live_guide import preview_guide, run_live_comparison
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Guía de Baile con IA — genera un video con rotoscopía usando MediaPipe Pose",
+        description="Guía de Baile con IA — rotoscopía, preview y comparación en tiempo real",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Ejemplos:
-  python main.py -i assets/salsa.mp4 -o output/salsa_guia.mp4
-  python main.py -i baile.mp4 --style skeleton_only --background black
-  python main.py -i baile.mp4 --complexity 2 --debug
+Modos de uso:
+
+  Generar video guía:
+    python main.py generate -i assets/salsa.mp4 -o output/salsa_guia.mp4
+
+  Ver video guía completo (con esqueleto):
+    python main.py preview -i assets/salsa.mp4
+
+  Practicar en tiempo real (cámara vs guía):
+    python main.py live -i assets/salsa.mp4
+
+  Preview completo + práctica en tiempo real (flujo recomendado):
+    python main.py live -i assets/salsa.mp4 --with-preview
         """,
     )
 
-    parser.add_argument("-i", "--input", required=True, help="Ruta al video de baile de entrada")
-    parser.add_argument(
-        "-o", "--output", default="output/guia.mp4",
-        help="Ruta del video guía generado (default: output/guia.mp4)"
-    )
-    parser.add_argument(
-        "--style", choices=["full", "skeleton_only", "silhouette_only"], default="full",
-        help="Estilo visual: full | skeleton_only | silhouette_only (default: full)"
-    )
-    parser.add_argument(
-        "--background", choices=["original", "black", "blur"], default="original",
-        help="Fondo: original | black | blur (default: original)"
-    )
-    parser.add_argument(
-        "--complexity", type=int, choices=[0, 1, 2], default=1,
-        help="Complejidad del modelo MediaPipe: 0=rápido, 1=normal, 2=preciso (default: 1)"
-    )
-    parser.add_argument(
-        "--no-counter", action="store_true",
-        help="Ocultar el contador de frames en el video"
-    )
-    parser.add_argument(
-        "--debug", action="store_true",
-        help="Mostrar índices numéricos de los landmarks sobre el esqueleto"
+    sub = parser.add_subparsers(dest="mode", required=True)
+
+    # ---- generate ----
+    gen = sub.add_parser("generate", help="Genera un video guía con rotoscopía")
+    gen.add_argument("-i", "--input", required=True, help="Video de baile de entrada")
+    gen.add_argument("-o", "--output", default="output/guia.mp4", help="Video guía de salida")
+    gen.add_argument("--style", choices=["full", "skeleton_only", "silhouette_only"], default="full")
+    gen.add_argument("--background", choices=["original", "black", "blur"], default="original")
+    gen.add_argument("--complexity", type=int, choices=[0, 1, 2], default=1)
+    gen.add_argument("--no-counter", action="store_true", help="Ocultar contador de frames")
+    gen.add_argument("--debug", action="store_true", help="Mostrar índices de landmarks")
+
+    # ---- preview ----
+    pre = sub.add_parser("preview", help="Reproduce el video guía completo con esqueleto")
+    pre.add_argument("-i", "--input", required=True, help="Video de baile de entrada")
+    pre.add_argument("--complexity", type=int, choices=[0, 1, 2], default=1)
+
+    # ---- live ----
+    liv = sub.add_parser("live", help="Comparación en tiempo real: cámara vs video guía")
+    liv.add_argument("-i", "--input", required=True, help="Video guía de referencia")
+    liv.add_argument("--camera", type=int, default=0, help="Índice de la cámara (default: 0)")
+    liv.add_argument("--complexity", type=int, choices=[0, 1, 2], default=1)
+    liv.add_argument("--no-loop", action="store_true", help="No repetir el video guía al terminar")
+    liv.add_argument(
+        "--with-preview", action="store_true",
+        help="Reproducir el video guía completo antes de empezar la práctica"
     )
 
     return parser.parse_args()
 
 
+def _require_input(path_str: str) -> Path:
+    p = Path(path_str)
+    if not p.exists():
+        print(f"Error: no se encontró el archivo: {p}", file=sys.stderr)
+        sys.exit(1)
+    return p
+
+
 def main() -> None:
     args = parse_args()
 
-    input_path = Path(args.input)
-    if not input_path.exists():
-        print(f"Error: no se encontró el archivo de entrada: {input_path}", file=sys.stderr)
-        sys.exit(1)
+    if args.mode == "generate":
+        input_path = _require_input(args.input)
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"Entrada  : {input_path}")
+        print(f"Salida   : {output_path}")
+        print(f"Estilo   : {args.style}  |  Fondo: {args.background}  |  Complejidad: {args.complexity}\n")
 
-    print(f"Video de entrada : {input_path}")
-    print(f"Video de salida  : {output_path}")
-    print(f"Estilo           : {args.style}")
-    print(f"Fondo            : {args.background}")
-    print(f"Complejidad      : {args.complexity}")
-    print()
+        generate_guide(
+            input_video_path=str(input_path),
+            output_video_path=str(output_path),
+            style=args.style,
+            background=args.background,
+            model_complexity=args.complexity,
+            show_frame_counter=not args.no_counter,
+            show_landmark_indices=args.debug,
+        )
 
-    generate_guide(
-        input_video_path=str(input_path),
-        output_video_path=str(output_path),
-        style=args.style,
-        background=args.background,
-        model_complexity=args.complexity,
-        show_frame_counter=not args.no_counter,
-        show_landmark_indices=args.debug,
-    )
+    elif args.mode == "preview":
+        input_path = _require_input(args.input)
+        print(f"Reproduciendo guía: {input_path}")
+        print("Controles: ESC / Q para salir\n")
+        preview_guide(str(input_path), model_complexity=args.complexity)
+
+    elif args.mode == "live":
+        input_path = _require_input(args.input)
+
+        if args.with_preview:
+            print(f"[1/2] Mostrando video guía completo: {input_path}")
+            print("      Presiona ESC cuando estés listo para practicar.\n")
+            preview_guide(str(input_path), model_complexity=args.complexity)
+
+        print(f"[{'2/2' if args.with_preview else '1/1'}] Iniciando comparación en tiempo real...")
+        print("Controles: ESPACIO = pausar guía | R = reiniciar | ESC / Q = salir\n")
+        run_live_comparison(
+            guide_video_path=str(input_path),
+            camera_index=args.camera,
+            model_complexity=args.complexity,
+            loop_guide=not args.no_loop,
+        )
 
 
 if __name__ == "__main__":
