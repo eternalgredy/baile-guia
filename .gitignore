@@ -29,6 +29,15 @@ assets/*
 .idea/
 *.swp
 *.swo
+.claude/
+
+# Caches de poses pre-computadas
+*.poses.pkl
+
+# PyInstaller output
+*.spec
+dist/
+build/
 
 # OS
 .DS_Store

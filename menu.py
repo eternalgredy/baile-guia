@@ -73,6 +73,11 @@ def _is_busy() -> bool:
     return _active_proc is not None and _active_proc.poll() is None
 
 
+def _has_pose_cache(video_path: Path) -> bool:
+    cache = video_path.parent / (video_path.stem + ".poses.pkl")
+    return cache.exists()
+
+
 def _dataset_size_mb(path: str) -> float | None:
     p = Path(path)
     if not p.exists():
@@ -220,37 +225,46 @@ class App(ctk.CTk):
             command=self._action_generar,
         )
 
-        # ── Acción 2: Preview ──
+        # ── Acción 2: Pre-calcular poses ──
         self._build_action_card(
             parent, row=2,
+            icon="⚡", title="Pre-calcular poses",
+            desc="Extrae poses del video una sola vez — hace el modo live más rápido",
+            btn_text="Pre-calcular", btn_color="#7c3aed",
+            command=self._action_precalcular,
+        )
+
+        # ── Acción 3: Preview ──
+        self._build_action_card(
+            parent, row=3,
             icon="▶", title="Ver video guía completo",
             desc="Reproduce el video con skeleton para estudiar los pasos",
             btn_text="Ver preview", btn_color="#0369a1",
             command=self._action_preview,
         )
 
-        # ── Acción 3: Practicar ──
+        # ── Acción 4: Practicar ──
         self._build_action_card(
-            parent, row=3,
+            parent, row=4,
             icon="🤸", title="Practicar en tiempo real",
             desc="Cámara vs guía — muestra la diferencia por articulación",
             btn_text="Practicar", btn_color="#059669",
             command=self._action_practicar,
         )
 
-        # ── Acción 4: Repeticiones ──
+        # ── Repeticiones ──
         ctk.CTkLabel(
             parent, text="📹  Repeticiones grabadas",
             font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=4, column=0, sticky="w", padx=16, pady=(14, 4))
+        ).grid(row=5, column=0, sticky="w", padx=16, pady=(14, 4))
 
-        self._replay_frame = ctk.CTkScrollableFrame(parent, corner_radius=8, height=140)
-        self._replay_frame.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self._replay_frame = ctk.CTkScrollableFrame(parent, corner_radius=8, height=120)
+        self._replay_frame.grid(row=6, column=0, sticky="ew", padx=12, pady=(0, 8))
         self._replay_frame.grid_columnconfigure(0, weight=1)
 
         # ── Opciones de práctica ──
         opts = ctk.CTkFrame(parent, fg_color="#1e1e2e", corner_radius=8)
-        opts.grid(row=6, column=0, sticky="ew", padx=12, pady=(0, 10))
+        opts.grid(row=7, column=0, sticky="ew", padx=12, pady=(0, 10))
         opts.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkLabel(opts, text="Opciones de práctica",
@@ -292,6 +306,7 @@ class App(ctk.CTk):
         "#2563eb": "#1d4ed8",
         "#0369a1": "#075985",
         "#059669": "#047857",
+        "#7c3aed": "#6d28d9",
     }
 
     def _build_action_card(self, parent, row, icon, title, desc, btn_text, btn_color, command):
@@ -345,7 +360,16 @@ class App(ctk.CTk):
                      anchor="w").grid(row=0, column=1, sticky="w", padx=6, pady=4)
         ctk.CTkLabel(row, text=f"{size_mb:.1f} MB",
                      font=ctk.CTkFont(size=10), text_color="#555566",
-                     anchor="e").grid(row=0, column=2, padx=8)
+                     anchor="e").grid(row=0, column=2, padx=4)
+
+        cached = _has_pose_cache(v)
+        ctk.CTkLabel(
+            row,
+            text="⚡" if cached else "◌",
+            font=ctk.CTkFont(size=11),
+            text_color="#22c55e" if cached else "#444455",
+            width=18,
+        ).grid(row=0, column=3, padx=(0, 6))
 
         def _select(path=str(v), dot=sel_dot, r=row):
             self._selected_video = path
@@ -498,6 +522,22 @@ class App(ctk.CTk):
             on_done=lambda: self.after(100, lambda: (
                 self._set_idle(f"Guía guardada en {out}"),
                 self._refresh_replays(),
+            )),
+        )
+
+    def _action_precalcular(self):
+        if _is_busy():
+            messagebox.showinfo("En progreso", "Espera a que termine el proceso actual\no presiona Cancelar.")
+            return
+        video = self._require_video()
+        if not video:
+            return
+        self._set_busy(f"Pre-calculando poses de '{Path(video).name}'…  (puede tardar varios minutos)")
+        _run_bg(
+            ["precompute", "-i", video],
+            on_done=lambda: self.after(100, lambda: (
+                self._set_idle("Poses pre-calculadas. ¡El modo live será más rápido!"),
+                self._refresh_videos(),
             )),
         )
 

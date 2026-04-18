@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 from pathlib import Path
 
 import cv2
@@ -103,7 +105,34 @@ def generate_guide(
 
     cap.release()
     writer.release()
-    print(f"\nGuía generada: {output_path}")
+
+    # Fusionar audio del video original (requiere ffmpeg)
+    if _add_audio(str(output_path), str(input_path)):
+        print(f"\nGuía generada con audio: {output_path}")
+    else:
+        print(f"\nGuía generada (sin audio — instala ffmpeg para incluirlo): {output_path}")
+
+
+def _add_audio(guide_path: str, source_path: str) -> bool:
+    """Copia el audio del video original al video guía usando ffmpeg."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    tmp = guide_path + ".audio_tmp.mp4"
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-y", "-i", guide_path, "-i", source_path,
+             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+             "-map", "0:v:0", "-map", "1:a:0", "-shortest", tmp],
+            capture_output=True, timeout=300,
+        )
+        if result.returncode == 0 and Path(tmp).exists():
+            shutil.move(tmp, guide_path)
+            return True
+    except Exception:
+        pass
+    Path(tmp).unlink(missing_ok=True)
+    return False
 
 
 def _prepare_background(

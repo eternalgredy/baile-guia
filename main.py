@@ -3,6 +3,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from src import pose_cache
 from src.guide_generator import generate_guide
 from src.live_guide import preview_guide, run_live_comparison
 
@@ -22,6 +23,9 @@ Modos de uso:
 
   Practicar en tiempo real (cámara vs guía):
     python main.py live -i assets/salsa.mp4
+
+  Pre-calcular poses (acelera el modo live):
+    python main.py precompute -i assets/salsa.mp4
 
   Preview completo + práctica en tiempo real (flujo recomendado):
     python main.py live -i assets/salsa.mp4 --with-preview
@@ -64,6 +68,14 @@ Modos de uso:
              "Si no se da ruta, se guarda en output/replay_YYYYMMDD_HHMMSS.mp4"
     )
 
+    # ---- precompute ----
+    pre_c = sub.add_parser(
+        "precompute",
+        help="Pre-extrae y guarda poses del video guía en caché (.poses.pkl)"
+    )
+    pre_c.add_argument("-i", "--input", required=True, help="Video de baile de entrada")
+    pre_c.add_argument("--complexity", type=int, choices=[0, 1, 2], default=1)
+
     return parser.parse_args()
 
 
@@ -102,6 +114,15 @@ def main() -> None:
         print(f"Reproduciendo guía: {input_path}")
         print("Controles: ESC / Q para salir\n")
         preview_guide(str(input_path), model_complexity=args.complexity)
+
+    elif args.mode == "precompute":
+        input_path = _require_input(args.input)
+        print(f"Pre-calculando poses de: {input_path}")
+        poses, meta = pose_cache.compute_and_save(str(input_path), model_complexity=args.complexity)
+        print(
+            f"Listo. {len(poses)} frames procesados "
+            f"({meta['fps']:.1f} fps, {meta['width']}×{meta['height']})"
+        )
 
     elif args.mode == "live":
         input_path = _require_input(args.input)
